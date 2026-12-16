@@ -3,17 +3,28 @@
 // 권한: 직원 비밀번호는 본인 기록(sheets/사번, ot/사번)만 읽고 쓸 수 있어요.
 //       관리자 비밀번호가 맞으면 전체를 읽고 쓸 수 있어요.
 // 속도: 설정(config/main)과 명단(roster/)은 5분 동안 캐시하고, 쓰면 바로 비워요.
+//       한 요청 안에서 시트·속성은 한 번만 열고, getMany 는 키 열을 한 번만 읽어요.
 //       여러 개를 한 번에 받는 getMany 를 추가했어요.
 
 var CACHE_SEC = 300;
 var CACHE_MAX = 90000;
 
-function props_() { return PropertiesService.getScriptProperties(); }
+// 한 번의 요청 안에서는 스크립트 속성과 시트를 한 번만 열어요(여러 번 열면 느려요).
+var PROPS_ = null, STORE_ = null;
+function props_() {
+  if (!PROPS_) {
+    var all = PropertiesService.getScriptProperties().getProperties();
+    PROPS_ = { getProperty: function (k) { return all.hasOwnProperty(k) ? all[k] : null; } };
+  }
+  return PROPS_;
+}
 
 function store_() {
+  if (STORE_) return STORE_;
   var ss = SpreadsheetApp.openById(props_().getProperty('SHEET_ID'));
   var sh = ss.getSheetByName('store');
   if (!sh) { sh = ss.insertSheet('store'); sh.appendRow(['key', 'json', 'updated']); }
+  STORE_ = sh;
   return sh;
 }
 
@@ -92,7 +103,25 @@ function read_(p, admin, as) {
     for (var k = 0; k < keys.length; k++) {
       if (!canRead_(keys[k], admin, as)) return { ok: false, error: 'forbidden' };
     }
-    for (var j = 0; j < keys.length; j++) out[keys[j]] = readValue_(keys[j]);
+    // 캐시에 없는 키만 시트에서 찾아요. 키 열은 한 번만 읽어요.
+    var miss = [];
+    for (var j = 0; j < keys.length; j++) {
+      var hit = cacheable_(keys[j]) ? cacheGet_(keys[j]) : undefined;
+      if (hit !== undefined) out[keys[j]] = hit; else miss.push(keys[j]);
+    }
+    if (miss.length) {
+      var shM = store_();
+      var nM = shM.getLastRow() - 1;
+      var colA = nM > 0 ? shM.getRange(2, 1, nM, 1).getValues() : [];
+      var at = {};
+      for (var a = 0; a < colA.length; a++) if (!at.hasOwnProperty(colA[a][0])) at[colA[a][0]] = a + 2;
+      for (var m = 0; m < miss.length; m++) {
+        var r = at.hasOwnProperty(miss[m]) ? at[miss[m]] : -1;
+        var val = r < 0 ? null : JSON.parse(shM.getRange(r, 2).getValue());
+        if (cacheable_(miss[m])) cachePut_(miss[m], val);
+        out[miss[m]] = val;
+      }
+    }
     return { ok: true, value: out };
   }
   if (p.action === 'list') {

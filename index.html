@@ -10,9 +10,9 @@
 <meta property="og:type" content="website"><meta property="og:site_name" content="달서아트센터"><meta property="og:title" content="달서아트센터 근무관리"><meta property="og:description" content="탄력근무 관리 · 시간외 신청"><meta property="og:url" content="https://dsac-attend.web.app/"><meta property="og:image" content="https://dsac-attend.web.app/og-v8.png"><meta name="twitter:card" content="summary_large_image"><meta name="description" content="탄력근무 관리 · 시간외 신청">
 <style>
 
-@font-face{font-family:'Pretendard';font-weight:400;font-style:normal;font-display:swap;src:url(/fonts/pretendard-1.woff) format('woff')}
-@font-face{font-family:'Pretendard';font-weight:600;font-style:normal;font-display:swap;src:url(/fonts/pretendard-2.woff) format('woff')}
-@font-face{font-family:'Pretendard';font-weight:700;font-style:normal;font-display:swap;src:url(/fonts/pretendard-3.woff) format('woff')}
+@font-face{font-family:'Pretendard';font-weight:400;font-style:normal;font-display:swap;src:url(/fonts/pretendard-1.woff2) format('woff2'),url(/fonts/pretendard-1.woff) format('woff')}
+@font-face{font-family:'Pretendard';font-weight:600;font-style:normal;font-display:swap;src:url(/fonts/pretendard-2.woff2) format('woff2'),url(/fonts/pretendard-2.woff) format('woff')}
+@font-face{font-family:'Pretendard';font-weight:700;font-style:normal;font-display:swap;src:url(/fonts/pretendard-3.woff2) format('woff2'),url(/fonts/pretendard-3.woff) format('woff')}
 
 /* 레이아웃: 상단 로고 → 이름·기간 → 엑셀 상단 요약표 → 엑셀과 같은 줄 구성의 13주 표(기본/시간외/일근로시간/기본근무시간/근태구분) → 월별 시간외. 회색 바탕 + 흰 카드 + DSAC 청록 포인트 */
 :root{
@@ -502,7 +502,6 @@ table.xl thead th{position:sticky;top:calc(var(--toph,58px) + var(--sumh,70px) +
 
 <div id="app"><div class="center"><div class="tdots" role="status" aria-label="불러오는 중"><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i></div></div></div>
 <div id="toast"></div>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 /* ===== 저장소 연결: Apps Script 웹앱 (Claude 아티팩트 대신 사용) ===== */
 const API_URL="https://script.google.com/macros/s/AKfycbwdy3mwoUb9NewF8RAnBp4267kbBLwVxhvj2PbPIgIgT3x_JxfWv4S1YLHDLBn0BRl50w/exec";
@@ -513,18 +512,27 @@ const isObj=v=>v&&typeof v==="object"&&!Array.isArray(v);
 function deepMerge(a,b){if(!isObj(b))return b;const out=isObj(a)?{...a}:{};for(const k of Object.keys(b))out[k]=isObj(b[k])&&isObj(out[k])?deepMerge(out[k],b[k]):b[k];return out}
 function authErr(j){const e=new Error(j.error||"fail");e.code=j.error||"fail";return e}
 const DA={
-  async get(key){const r=await fetch(`${API_URL}?action=get&key=${encodeURIComponent(key)}&${ids_()}`);const j=await r.json();if(!j.ok)throw authErr(j);return j.value},
-  async getMany(keys){try{const r=await fetch(`${API_URL}?action=getMany&keys=${encodeURIComponent(JSON.stringify(keys))}&${ids_()}`);const j=await r.json();if(j.ok)return j.value||{}}catch(e){}const vals=await Promise.all(keys.map(k=>DA.get(k)));const out={};keys.forEach((k,i)=>out[k]=vals[i]);return out},
+  async get1(key){const r=await fetch(`${API_URL}?action=get&key=${encodeURIComponent(key)}&${ids_()}`);const j=await r.json();if(!j.ok)throw authErr(j);return j.value},
+  /* 속도: 거의 동시에 들어온 읽기는 한 번의 요청(getMany)으로 묶고, 같은 키를 동시에 두 번 부르지 않아요 */
+  get(key){const q=DA._q||(DA._q=new Map());if(q.has(key))return q.get(key).p;let ok,no;const p=new Promise((a,b)=>{ok=a;no=b});q.set(key,{p,ok,no});
+    if(!DA._t)DA._t=setTimeout(async()=>{const batch=DA._q;DA._q=null;DA._t=null;const keys=[...batch.keys()];
+      if(keys.length===1){const e=batch.get(keys[0]);try{e.ok(await DA.get1(keys[0]))}catch(err){e.no(err)}return}
+      try{const r=await fetch(`${API_URL}?action=getMany&keys=${encodeURIComponent(JSON.stringify(keys))}&${ids_()}`);const j=await r.json();if(!j.ok)throw 0;const v=j.value||{};keys.forEach(k=>batch.get(k).ok(v[k]===undefined?null:v[k]))}
+      catch(e){keys.forEach(k=>{const x=batch.get(k);DA.get1(k).then(x.ok,x.no)})}},15);
+    return p},
+  async getMany(keys){try{const r=await fetch(`${API_URL}?action=getMany&keys=${encodeURIComponent(JSON.stringify(keys))}&${ids_()}`);const j=await r.json();if(j.ok)return j.value||{}}catch(e){}const vals=await Promise.all(keys.map(k=>DA.get1(k)));const out={};keys.forEach((k,i)=>out[k]=vals[i]);return out},
   async check(id,name){const r=await fetch(`${API_URL}?action=checkLogin&id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&${ids_()}`);const j=await r.json();return j.ok?j.value:null},
-  async list(prefix){const r=await fetch(`${API_URL}?action=list&prefix=${encodeURIComponent(prefix)}&${ids_()}`);const j=await r.json();if(!j.ok)throw authErr(j);return j.value||{}},
-  async post(body){const r=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({...body,pw:LS.g("dsac_pw")||"",as:LS.g("dsac_uid")||"",apw:LS.g("dsac_apw")||""})});const j=await r.json();if(!j.ok)throw authErr(j);clearTimeout(pollT);pollT=setTimeout(()=>pollers.forEach(f=>f()),600);return j}
+  async list1(prefix){const r=await fetch(`${API_URL}?action=list&prefix=${encodeURIComponent(prefix)}&${ids_()}`);const j=await r.json();if(!j.ok)throw authErr(j);return j.value||{}},
+  /* 같은 목록을 여러 곳에서 잇달아 부르면(알림 확인 + 화면 새로고침) 5초 안의 결과를 함께 써요. 저장하면 바로 비워요. */
+  list(prefix){const c=DA._lc||(DA._lc={}),h=c[prefix],now=Date.now();if(h&&(h.busy||now-h.at<5000))return h.p;const e={at:now,busy:true};e.p=DA.list1(prefix).finally(()=>{e.busy=false;e.at=Date.now()});e.p.catch(()=>{if(c[prefix]===e)delete c[prefix]});c[prefix]=e;return e.p},
+  async post(body){const r=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({...body,pw:LS.g("dsac_pw")||"",as:LS.g("dsac_uid")||"",apw:LS.g("dsac_apw")||""})});const j=await r.json();DA._lc={};if(!j.ok)throw authErr(j);clearTimeout(pollT);pollT=setTimeout(()=>pollers.forEach(f=>f()),600);return j}
 };
 /* 저장 중인 요청 수를 세요(로그아웃이 저장을 끊지 않도록) */
 const __postRaw=DA.post.bind(DA);DA.post=async(b)=>{window.__pend=(window.__pend||0)+1;try{return await __postRaw(b)}finally{window.__pend--}};
 /* 숫자 칸에 포커스가 있을 때 마우스 휠로 숫자가 바뀌지 않게 해요 */
 document.addEventListener("wheel",e=>{const t=e.target;if(t&&t.tagName==="INPUT"&&t.type==="number"&&document.activeElement===t)t.blur()},{passive:true});
 function snap(path,v){return{id:path,exists:v!==null&&v!==undefined,data:()=>v}}
-function poll(fn,ok,err){let last=null,stop=false;const run=async()=>{if(stop)return;try{const s=await fn();const j=JSON.stringify(s.docs?s.docs.map(d=>[d.id,d.data()]):s.data());if(j!==last){last=j;ok(s)}}catch(e){if(err)err(e)}};pollers.add(run);run();const t=setInterval(()=>{if(!document.hidden)run()},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!stop)run()});return()=>{stop=true;clearInterval(t);pollers.delete(run)}}
+function poll(fn,ok,err){let last=null,stop=false;const run=async()=>{if(stop)return;try{const s=await fn();const j=JSON.stringify(s.docs?s.docs.map(d=>[d.id,d.data()]):s.data());if(j!==last){last=j;ok(s)}}catch(e){if(err)err(e)}};pollers.add(run);run();if(!window.__pollT){window.__pollT=setInterval(()=>{if(!document.hidden)pollers.forEach(f=>f())},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)pollers.forEach(f=>f())})}return()=>{stop=true;pollers.delete(run)}}
 function docRef(path){return{
   async get(){return snap(path,await DA.get(path))},
   async set(v){await DA.post({action:"set",key:path,value:JSON.stringify(v)})},
@@ -1165,7 +1173,7 @@ function parseWorkbook(buf){
   return out;
 }
 async function importXlsx(file,target){
-  if(!window.XLSX)return toast("엑셀 기능을 불러오지 못했어요. 새로고침 후 다시 시도해 주세요",true);
+  try{await loadXL()}catch{return toast("엑셀 기능을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요",true)}
   let found;
   try{found=parseWorkbook(await file.arrayBuffer())}catch{return toast("엑셀 파일을 읽지 못했어요",true)}
   const ok=found.filter(x=>x.per);
