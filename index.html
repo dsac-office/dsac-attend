@@ -1800,7 +1800,9 @@ function renderAdmin(){
   const groups={};for(const x of done)(groups[x.dt||"(제목 없음)"]??=[]).push(x);
   const gl=Object.entries(groups).sort((a,b)=>Math.max(...b[1].map(x=>x.da||0))-Math.max(...a[1].map(x=>x.da||0))).slice(0,S.showDone?100:6);
   const cnt=d=>pend.filter(x=>x.d===d).length;
-  app().innerHTML=shell(`<div class="head"><div><h1>시간외 신청현황</h1><p>기안 올리기 전 ${all.length}건</p></div><span class="sp"></span><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><label class="tgl"><input type="checkbox" role="switch" id="otc" ${S.from&&S.from===S.to&&OT_DATES.includes(S.from)?"checked":""}><span class="trk"><span class="knob"></span></span><span class="tl">마감</span></label></div><label class="tgl"><input type="checkbox" role="switch" id="allp" ${S.allOn?"checked":""}><span class="trk"><span class="knob"></span></span><span class="tl">전체 보기</span></label></div>
+  const span=[];if(S.from&&S.to)for(let d=S.from;d<=S.to&&span.length<62;d=addDays(d,1))span.push(d);
+  const cds=span.length<=7?span:[...new Set(rows.map(x=>x.d))].sort();
+  app().innerHTML=shell(`<div class="head"><div><h1>시간외 신청현황</h1><p>기안 올리기 전 ${all.length}건</p></div><span class="sp"></span><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${cds.map(d=>`<label class="tgl"><input type="checkbox" role="switch" class="otc" data-d="${d}" ${OT_DATES.includes(d)?"checked":""}><span class="trk"><span class="knob"></span></span><span class="tl">${cds.length>1?`${+d.slice(5,7)}/${+d.slice(8)} `:""}마감</span></label>`).join("")}</div><label class="tgl"><input type="checkbox" role="switch" id="allp" ${S.allOn?"checked":""}><span class="trk"><span class="knob"></span></span><span class="tl">전체 보기</span></label></div>
   <div class="card">${!all.length?`<div class="empty">기안할 신청이 없어요</div>`:`
   <div class="pick" style="margin-top:10px"><input type="date" id="af" value="${S.from}"><span class="mute">~</span><input type="date" id="at" value="${S.to}"></div>
   <div class="ttl"><span class="tt" id="tt">${esc(title)}</span></div>
@@ -1818,7 +1820,7 @@ function renderAdmin(){
     render();
   });
   const af=$("#af"),at=$("#at");
-  const setDates_=async(dates)=>{await db.doc("config/main").update({otDates:dates});OT_DATES=dates;render()};const otc=$("#otc");if(otc)otc.onchange=async()=>{const d=S.from;if(!d||S.from!==S.to){otc.checked=!otc.checked;toast("마감할 날짜를 하루 골라 들어가 주세요",true);return}const v=otc.checked;const next=(v?[...OT_DATES.filter(x=>x!==d),d]:OT_DATES.filter(x=>x!==d)).sort();try{await setDates_(next);toast(v?`${+d.slice(5,7)}/${+d.slice(8)} 마감했어요`:`${+d.slice(5,7)}/${+d.slice(8)} 마감을 풀었어요`)}catch{otc.checked=!v;toast("저장하지 못했어요",true)}};
+  const setDates_=async(dates)=>{await db.doc("config/main").update({otDates:dates});OT_DATES=dates;render()};app().querySelectorAll(".otc").forEach(otc=>otc.onchange=async()=>{const d=otc.dataset.d,v=otc.checked;const next=(v?[...OT_DATES.filter(x=>x!==d),d]:OT_DATES.filter(x=>x!==d)).sort();try{await setDates_(next);toast(v?`${+d.slice(5,7)}/${+d.slice(8)} 마감했어요`:`${+d.slice(5,7)}/${+d.slice(8)} 마감을 풀었어요`)}catch{otc.checked=!v;toast("저장하지 못했어요",true)}});
 app().querySelectorAll(".otdx").forEach(b=>b.onclick=async()=>{const d=b.dataset.d;try{await setDates_(OT_DATES.filter(x=>x!==d));toast(d+" 마감을 풀었어요")}catch{toast("저장하지 못했어요",true)}});const allp=$("#allp");if(allp)allp.onchange=()=>{S.allOn=allp.checked;if(!S.allOn){S.from=S.to=null}render()};
   if(af){af.onchange=()=>{S.allOn=false;if(af.value){S.from=af.value;const we=wkend(af.value);if(we)[S.from,S.to]=we;else if(S.to<S.from||wkend(S.to))S.to=S.from;render()}};at.onchange=()=>{S.allOn=false;if(at.value){S.to=at.value;if(S.to<S.from)S.from=S.to;render()}}}
   app().querySelectorAll("tr.otr").forEach(tr=>tr.onclick=()=>{const n=tr.nextElementSibling;if(n&&n.classList.contains("otx"))n.hidden=!n.hidden});
