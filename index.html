@@ -688,8 +688,8 @@ const DEFAULT_CFG={
     teams:["경영관리팀","문화기획팀","문화사업팀"],
     leave_types:[{name:"연차",credit:0,base:null},{name:"오전반차",credit:0,base:null},{name:"오후반차",credit:0,base:null},{name:"조퇴/외출",credit:0,base:null},{name:"대체휴가",credit:0,base:null},{name:"공가",credit:0,base:null},{name:"경조",credit:0,base:null},{name:"병가",credit:0,base:null},{name:"배우자출산",credit:0,base:null}]},
   periods:[{id:"2026q1",name:"2026년 1분기",start_date:"2025-12-28",weeks:13,locked:false},{id:"2026q2",name:"2026년 2분기",start_date:"2026-03-29",weeks:13,locked:false},
-    {id:"2026q3",name:"2026년 3분기",start_date:"2026-06-28",weeks:13,locked:false},{id:"2026q4",name:"2026년 4분기",start_date:"2026-09-27",weeks:14,locked:false},
-    {id:"2027q1",name:"2027년 1분기",start_date:"2027-01-03",weeks:13,locked:false},{id:"2027q2",name:"2027년 2분기",start_date:"2027-04-04",weeks:13,locked:false},
+    {id:"2026q3",name:"2026년 3분기",start_date:"2026-06-28",weeks:13,locked:false},{id:"2026q4",name:"2026년 4분기",start_date:"2026-09-27",end_date:"2026-12-31",weeks:14,locked:false},
+    {id:"2027q1",name:"2027년 1분기",start_date:"2027-01-01",end_date:"2027-04-03",weeks:14,locked:false},{id:"2027q2",name:"2027년 2분기",start_date:"2027-04-04",weeks:13,locked:false},
     {id:"2027q3",name:"2027년 3분기",start_date:"2027-07-04",weeks:13,locked:false},{id:"2027q4",name:"2027년 4분기",start_date:"2027-10-03",weeks:13,locked:false}],
   holidays:[["2026-01-01","신정"],["2026-02-16","설날 연휴"],["2026-02-17","설날"],["2026-02-18","설날 연휴"],["2026-03-02","삼일절 대체공휴일"],["2026-05-01","근로자의 날"],["2026-05-05","어린이날"],["2026-05-25","부처님오신날 대체공휴일"],["2026-06-03","지방선거"],["2026-07-17","제헌절"],["2026-08-17","광복절 대체공휴일"],["2026-09-24","추석 연휴"],["2026-09-25","추석"],["2026-10-05","개천절 대체공휴일"],["2026-10-09","한글날"],["2026-12-25","성탄절"],["2027-01-01","신정"],
     ["2027-02-05","설날 연휴"],["2027-02-06","설날"],["2027-02-07","설날 연휴"],["2027-02-08","설날 대체공휴일"],["2027-03-01","삼일절"],["2027-05-01","근로자의 날"],["2027-05-05","어린이날"],["2027-05-13","부처님오신날"],["2027-06-06","현충일"],
@@ -698,7 +698,16 @@ const DEFAULT_CFG={
 
 /* ===== 상태 ===== */
 let db=null,userNS=null,dl=null,uid=null,isAdmin=false,canWrite=null;
-let cfg=structuredClone(DEFAULT_CFG);
+/* 단위기간: 시작일이 일요일이 아니어도(예: 1/1 금요일) 달력은 그 주 일요일부터 그리고, 시작 전 날짜는 비워요 */
+function normPeriods(list){for(const p of list||[]){
+  if(p.id==="2027q1"&&p.start_date==="2027-01-03"&&!p.end_date&&!p.from){p.start_date="2027-01-01";p.end_date="2027-04-03"}
+  if(p.id==="2026q4"&&p.start_date==="2026-09-27"&&!p.end_date&&p.weeks===14)p.end_date="2026-12-31";
+  const real=p.from||p.start_date,dow=new Date(pd(real)).getUTCDay();
+  p.start_date=addDays(real,-dow);if(dow)p.from=real;else delete p.from;
+  if(p.end_date&&pd(p.end_date)>=pd(real))p.weeks=Math.max(1,Math.ceil((pd(p.end_date)-pd(p.start_date)+864e5)/(7*864e5)));
+}return list}
+const pFrom=p=>p.from||p.start_date;
+let cfg=structuredClone(DEFAULT_CFG);normPeriods(cfg.periods);
 let OT_DATES=[];const todayKST=()=>new Date(Date.now()+9*36e5).toISOString().slice(0,10);const closedDay=d=>!!d&&OT_DATES.includes(d);
 const S={view:"me",periodId:null,my:undefined,all:{},roster:{},target:null,tab:"emp",names:{},ready:false,showLeave:false};
 const holMap=()=>Object.fromEntries(cfg.holidays.map(h=>[h.date,h.name]));
@@ -733,23 +742,25 @@ function dayOf(date,dow,entries,hol,st){
 }
 function calcSheet(period,entries,hol,monthCnt){
   const st=cfg.settings,leave=Object.fromEntries(st.leave_types.map(l=>[l.name,l]));
-  const weeks=[];let baseEval=0,otMin=0,extraSum=0,shortSum=0,warnWeeks=0,warnDays=0;const months={};
+  const weeks=[];let wEff=0,baseEval=0,otMin=0,extraSum=0,shortSum=0,warnWeeks=0,warnDays=0;const months={};
   for(let w=0;w<period.weeks;w++){
     let base=0,ot=0,credit=0;const days=[];
     for(let d=0;d<7;d++){
-      const date=addDays(period.start_date,w*7+d),e=dayOf(date,d,entries,hol,st),holiday=hol[date];
-      const cr=(d>=1&&d<=5&&holiday)?st.holiday_credit:(leave[e.leave]?.credit??0);
+      const date=addDays(period.start_date,w*7+d),pre=date<pFrom(period),e=pre?{base:0,ot:0,hours_text:"",leave:"",saved:false}:dayOf(date,d,entries,hol,st),holiday=pre?undefined:hol[date];
+      const cr=pre?0:(d>=1&&d<=5&&holiday)?st.holiday_credit:(leave[e.leave]?.credit??0);
       const actual=e.base+e.ot/60,dayWarn=actual>st.day_max+EPS;if(dayWarn)warnDays++;
-      days.push({date,d,e,holiday,credit:cr,actual,dayWarn});base+=e.base;ot+=e.ot;credit+=cr;
-      const ym=date.slice(0,7);(months[ym]??={min:0,days:0});months[ym].min+=e.ot;months[ym].days++;
+      days.push({date,d,e,holiday,credit:cr,actual,dayWarn,out:pre});base+=e.base;ot+=e.ot;credit+=cr;
+      if(pre)continue;const ym=date.slice(0,7);(months[ym]??={min:0,days:0});months[ym].min+=e.ot;months[ym].days++;
     }
-    const evalH=base+credit,delta=evalH-st.avg_base;
+    /* 시작일 전 날짜가 있는 첫 주는 근무일(월~금) 비율만큼만 1주로 쳐요 */
+    const frac=days.some(x=>x.out)?days.filter(x=>!x.out&&x.d>=1&&x.d<=5).length/5:1;wEff+=frac;
+    const evalH=base+credit,delta=evalH-st.avg_base*frac;
     const f={base:base>st.base_week_max+EPS,ot:ot>st.ot_week_max*60+EPS,total:base+ot/60>st.total_week_max+EPS};
     const warn=f.base||f.ot||f.total||days.some(x=>x.dayWarn);if(warn)warnWeeks++;
-    weeks.push({w,days,base,ot,credit,evalH,delta,total:base+ot/60,f,warn,start:addDays(period.start_date,w*7),end:addDays(period.start_date,w*7+6)});
+    weeks.push({w,days,base,ot,credit,evalH,delta,total:base+ot/60,f,warn,start:w===0?pFrom(period):addDays(period.start_date,w*7),end:addDays(period.start_date,w*7+6)});
     baseEval+=evalH;otMin+=ot;extraSum+=Math.max(0,delta);shortSum+=Math.max(0,-delta);
   }
-  const avgBase=baseEval/period.weeks,avgOt=otMin/60/period.weeks,needLeave=Math.max(0,extraSum-shortSum);
+  const avgBase=baseEval/(wEff||1),avgOt=otMin/60/(wEff||1),needLeave=Math.max(0,extraSum-shortSum);
   const mlist=Object.keys(months).sort().map(ym=>{const cnt=+monthCnt[ym]||0,m=months[ym];return{ym,cnt,ot:m.min/60,net:(m.min-480*cnt)/60,days:m.days,partial:m.days<new Date(+ym.slice(0,4),+ym.slice(5),0).getDate()}});
   return{weeks,baseEval,avgBase,avgOt,otMin,extraSum,shortSum,needLeave,warnWeeks,warnDays,months:mlist,avgBaseBad:avgBase>st.avg_base+EPS,avgBaseShort:avgBase<st.avg_base-EPS,avgOtBad:avgOt>st.avg_ot_max+EPS};
 }
@@ -871,8 +882,8 @@ function renderClaim(){
 
 /* ===== 근무표 (엑셀 근무계획표와 같은 줄 구성) ===== */
 let T={uid:null,pid:null,ro:false};
-function periodSelect(){return`<select id="psel" class="pill" aria-label="단위기간 선택">${cfg.periods.map(p=>`<option value="${esc(p.id)}" ${p.id===S.periodId?"selected":""}>${esc(p.name)} (${md(p.start_date)}~${md((p.end_date||addDays(p.start_date,p.weeks*7-1)))})${p.locked?" 🔒":""}</option>`).join("")}</select>`}
-async function markActual(id,p){try{if(!id||!p)return;const v=await DA.get("actual/"+id);if(!v||!v.d)return;const s=p.start_date,e=p.end_date||addDays(p.start_date,p.weeks*7-1);document.querySelectorAll('input[data-k="ot"]').forEach(inp=>{const dk=inp.dataset.d;if(dk>=s&&dk<=e&&(+v.d[dk]||0)>0){const rv=String(Math.round(+v.d[dk]));if(inp.value!==rv){inp.value=rv;inp.dispatchEvent(new Event("input",{bubbles:true}));inp.dispatchEvent(new Event("change",{bubbles:true}))}inp.classList.add("act");inp.readOnly=true;inp.title="확정된 실제 시간외예요 (수정 불가)"}})}catch(e){}}
+function periodSelect(){return`<select id="psel" class="pill" aria-label="단위기간 선택">${cfg.periods.map(p=>`<option value="${esc(p.id)}" ${p.id===S.periodId?"selected":""}>${esc(p.name)} (${md(pFrom(p))}~${md((p.end_date||addDays(p.start_date,p.weeks*7-1)))})${p.locked?" 🔒":""}</option>`).join("")}</select>`}
+async function markActual(id,p){try{if(!id||!p)return;const v=await DA.get("actual/"+id);if(!v||!v.d)return;const s=pFrom(p),e=p.end_date||addDays(p.start_date,p.weeks*7-1);document.querySelectorAll('input[data-k="ot"]').forEach(inp=>{const dk=inp.dataset.d;if(dk>=s&&dk<=e&&(+v.d[dk]||0)>0){const rv=String(Math.round(+v.d[dk]));if(inp.value!==rv){inp.value=rv;inp.dispatchEvent(new Event("input",{bubbles:true}));inp.dispatchEvent(new Event("change",{bubbles:true}))}inp.classList.add("act");inp.readOnly=true;inp.title="확정된 실제 시간외예요 (수정 불가)"}})}catch(e){}}
 function renderSheetPage(target,mode){
   const p=curPeriod(),doc=getDoc(target);
   if(!p){app().innerHTML=shell('<div class="card">등록된 단위기간이 없어요. 관리 메뉴에서 추가해 주세요.</div>',mode==="admin"?"admin":"me");return}
@@ -882,7 +893,7 @@ function renderSheetPage(target,mode){
   setTimeout(()=>markActual(emp.id,p),0);
   const back=mode==="admin"?`<button class="btn ghost sm" data-nav="admin" style="align-self:flex-start">← 전직원 탄력근무표</button>`:"";
   app().innerHTML=shell(`${back}
-  <div class="head"><div><h1>${mode==="admin"?`${esc(emp.team)} ${esc(emp.name)} 님`:`${esc(emp.name)} 님의 탄력근무계획표`}</h1><p>${esc(p.name)} · ${md(p.start_date)} ~ ${md((p.end_date||addDays(p.start_date,p.weeks*7-1)))} · 단위기간 ${p.weeks}주</p></div><span class="sp"></span>${periodSelect()}</div>
+  <div class="head"><div><h1>${mode==="admin"?`${esc(emp.team)} ${esc(emp.name)} 님`:`${esc(emp.name)} 님의 탄력근무계획표`}</h1><p>${esc(p.name)} · ${md(pFrom(p))} ~ ${md((p.end_date||addDays(p.start_date,p.weeks*7-1)))} · 단위기간 ${p.weeks}주</p></div><span class="sp"></span>${periodSelect()}</div>
   ${canWrite===false?`<div class="notice">지금은 보기만 할 수 있어요. 입력하려면 담당자에게 작성 권한을 요청하세요.</div>`:p.locked?`<div class="notice">🔒 마감된 기간이에요.${T.ro?" 고칠 내용이 있으면 담당자에게 알려 주세요.":" 관리자는 수정할 수 있어요."}</div>`:""}
   <div class="card sumx" id="sum"></div>
   <div class="card calcard">
@@ -918,9 +929,9 @@ function monthRow(w){
 }
 function weekBlock(w){
   const P=curPeriod(),st=cfg.settings,hol=holMap(),sd=sheetData(getDoc(T.uid),T.pid),ws=sd.weeks[w]||{c:0,m:""},dis=T.ro?"disabled":"";
-  const s=addDays(P.start_date,w*7),e=addDays(P.start_date,w*7+6);
+  const s=w===0?pFrom(P):addDays(P.start_date,w*7),e=addDays(P.start_date,w*7+6);
   const endD=P.end_date||(P.end_date||addDays(P.start_date,P.weeks*7-1));
-  const D=Array.from({length:7},(_,d)=>{const date=addDays(P.start_date,w*7+d),holiday=hol[date],out=date>endD;return{d,date,holiday,out,x:dayOf(date,d,sd.entries,hol,st),off:d===0||d===6||!!holiday||out}});
+  const D=Array.from({length:7},(_,d)=>{const date=addDays(P.start_date,w*7+d),holiday=hol[date],out=date>endD||date<pFrom(P);return{d,date,holiday,out,x:dayOf(date,d,sd.entries,hol,st),off:d===0||d===6||!!holiday||out}});
   const td=(o,html,cls="")=>`<td class="${o.off?"off ":""}${cls}">${html}</td>`;
   const dateRow=D.map(o=>o.out?'<td class="off out"></td>':`<td title="${esc(o.holiday||"")}" class="dn${o.off?" off":""}${o.d===0||o.holiday?" hol":o.d===6?" sat":""}">${md(o.date)}${o.holiday?`<span class="hn">${esc(o.holiday.replace(/\s*대체\s*공휴일$/,"(대체)").replace(/\s*연휴$/,""))}</span>`:""}</td>`).join("");
   const baseRow=D.map(o=>o.out?'<td class="off out"></td>':td(o,`<input type="number" min="0" max="24" step="0.5" data-k="base" data-d="${o.date}" aria-label="${md(o.date)} 기본근무 시간" value="${o.x.base}" ${dis}>`)).join("");
@@ -1099,7 +1110,7 @@ const pdDate=s=>new Date(pd(s));
 function printPages(target){
   const P=curPeriod(),X=exportData(target,P),r=X.r,st=X.st;
   const baseSum=r.weeks.reduce((a,wk)=>a+wk.base,0);
-  const head=`<div class="pp-h"><div><div class="pp-t">근무계획표</div><div class="pp-s">${esc(P.name)} · ${md(P.start_date)} ~ ${md((P.end_date||addDays(P.start_date,P.weeks*7-1)))} · 단위기간 ${P.weeks}주</div></div><div class="pp-n">${esc(X.emp.team||"")} <b>${esc(X.emp.name||"")}</b></div></div>
+  const head=`<div class="pp-h"><div><div class="pp-t">근무계획표</div><div class="pp-s">${esc(P.name)} · ${md(pFrom(P))} ~ ${md((P.end_date||addDays(P.start_date,P.weeks*7-1)))} · 단위기간 ${P.weeks}주</div></div><div class="pp-n">${esc(X.emp.team||"")} <b>${esc(X.emp.name||"")}</b></div></div>
   <table class="pp-sum"><tr><th></th><th>합계</th><th>주평균</th><th>평균값 조건</th></tr>
   <tr><th>기본</th><td>${f1(baseSum)}</td><td class="${r.avgBaseBad||r.avgBaseShort?"bad":""}"><b>${f1(r.avgBase)}</b></td><td>${st.avg_base}시간일 것</td></tr>
   <tr><th>시간외</th><td>${f1(r.otMin/60)}</td><td class="${r.avgOtBad?"bad":""}"><b>${f1(r.avgOt)}</b></td><td>${st.avg_ot_max}시간 이하일 것</td></tr></table>
@@ -1108,7 +1119,7 @@ function printPages(target){
   const wkHtml=wk=>{
     const memo=(X.sd.weeks[wk.w]||{}).m||"";
     const row=(lb,cells,tot,cls="")=>`<tr class="${cls}"><th class="c-g">${lb}</th>${cells}<td class="c-t">${tot}</td></tr>`;
-    return`<tbody><tr class="r0"><th class="c-w" rowspan="6"><b>${wk.w+1}주차</b><br>${md(wk.start)}~${md(wk.end)}${memo?`<div class="memo">${esc(memo)}</div>`:""}</th><th class="c-g">날짜</th>${wk.days.map(dy=>`<td class="dt ${dy.d===0||dy.holiday?"hol":dy.d===6?"sat":""}">${md(dy.date)}</td>`).join("")}<td class="c-t"></td></tr>
+    return`<tbody><tr class="r0"><th class="c-w" rowspan="6"><b>${wk.w+1}주차</b><br>${md(wk.start)}~${md(wk.end)}${memo?`<div class="memo">${esc(memo)}</div>`:""}</th><th class="c-g">날짜</th>${wk.days.map(dy=>`<td class="dt ${dy.d===0||dy.holiday?"hol":dy.d===6?"sat":""}">${dy.out?"":md(dy.date)}</td>`).join("")}<td class="c-t"></td></tr>
     ${row("기본",wk.days.map(dy=>`<td>${dy.e.base}</td>`).join(""),`<span class="${wk.f.base?"bad":""}">${f1(wk.base)}</span>`)}
     ${row("시간외",wk.days.map(dy=>`<td class="ot">${dy.e.ot||""}</td>`).join(""),`<span class="${wk.f.ot?"bad":""}">${f1(wk.ot/60)}</span>`,"r-ot")}
     ${row("일근로시간",wk.days.map(dy=>`<td class="${dy.dayWarn?"bad":""}">${dy.actual>0?f1(dy.actual):""}</td>`).join(""),`<span class="${wk.f.total?"bad":""}">${f1(wk.total)}</span>`,"r-c")}
@@ -1167,7 +1178,7 @@ function parseWorkbook(buf){
       wi++;
     }
     if(!first)continue;
-    const per=cfg.periods.find(p=>p.start_date===first)||cfg.periods.find(p=>first>=p.start_date&&first<addDays(p.start_date,p.weeks*7));
+    const per=cfg.periods.find(p=>p.start_date===first||p.from===first)||cfg.periods.find(p=>first>=p.start_date&&first<addDays(p.start_date,p.weeks*7));
     out.push({name,first,weeks:wi,per,d,w});
   }
   return out;
@@ -1243,7 +1254,7 @@ function bindSheet(){
 }
 
 /* ===== 관리자: 전직원 현황 ===== */
-function confHtml(id,p){try{const v=(window.__ACT||{})["actual/"+id];if(!v||!v.d)return"";const s=p.start_date,e=p.end_date||addDays(p.start_date,p.weeks*7-1);let m=0;for(const[k,x]of Object.entries(v.d))if(k>=s&&k<=e)m+=+x||0;if(!m)return"";const h=Math.floor(m/60),mm=m%60;return `<div class="conf">확정 ${h?h+"시간 ":""}${mm}분</div>`}catch(e){return""}}
+function confHtml(id,p){try{const v=(window.__ACT||{})["actual/"+id];if(!v||!v.d)return"";const s=pFrom(p),e=p.end_date||addDays(p.start_date,p.weeks*7-1);let m=0;for(const[k,x]of Object.entries(v.d))if(k>=s&&k<=e)m+=+x||0;if(!m)return"";const h=Math.floor(m/60),mm=m%60;return `<div class="conf">확정 ${h?h+"시간 ":""}${mm}분</div>`}catch(e){return""}}
 const rowsOf=p=>{
   const hol=holMap(),byEmp={},rows=[];
   for(const[u,doc]of Object.entries(S.all)){
@@ -1485,7 +1496,7 @@ function renderManage(){
   }else if(tab==="period"){
     body=`<div class="card"><h3>단위기간 추가</h3><div class="form"><label>이름<input id="pn" placeholder="2027년 1분기"></label><label>시작일(일요일)<input id="ps" type="date"></label>
     <label>주 수<input id="pw" type="number" value="13" style="width:80px"></label><button class="btn" id="padd">추가</button></div></div>
-    <div class="card"><div class="tw"><table class="t"><tr><th>이름</th><th>시작일</th><th>종료일</th><th>마감</th><th></th></tr>${cfg.periods.map(p=>`<tr data-id="${esc(p.id)}"><td><input class="pn" value="${esc(p.name)}" aria-label="이름"></td><td><input class="ps" type="date" value="${p.start_date}" aria-label="시작일"></td>
+    <div class="card"><div class="tw"><table class="t"><tr><th>이름</th><th>시작일</th><th>종료일</th><th>마감</th><th></th></tr>${cfg.periods.map(p=>`<tr data-id="${esc(p.id)}"><td><input class="pn" value="${esc(p.name)}" aria-label="이름"></td><td><input class="ps" type="date" value="${pFrom(p)}" aria-label="시작일"></td>
     <td><input class="pe" type="date" value="${(p.end_date||addDays(p.start_date,p.weeks*7-1))}" aria-label="종료일"></td><td><label><input type="checkbox" class="pl" ${p.locked?"checked":""}> 마감(직원 수정 막기)</label></td><td><button class="btn sm ghost psv">저장</button></td></tr>`).join("")}</table></div></div>`;
   }else if(tab==="hol"){
     body=`<div class="card"><h3>공휴일 추가</h3><div class="form"><label>날짜<input id="hd" type="date"></label><label>이름<input id="hn"></label><button class="btn" id="hadd">추가</button></div>
@@ -1515,10 +1526,10 @@ function renderManage(){
   }
   if(tab==="period"){
     $("#padd").onclick=async()=>{const nm=g("pn").trim(),s=g("ps"),w=parseInt(g("pw"));if(!nm||!s||!(w>=1&&w<=20))return toast("이름·시작일·주 수를 확인해 주세요",true);
-      cfg.periods.push({id:"p"+Date.now().toString(36),name:nm,start_date:s,weeks:w,locked:false});if(await saveCfg())renderManage()};
+      cfg.periods.push(...normPeriods([{id:"p"+Date.now().toString(36),name:nm,start_date:s,weeks:w,locked:false}]));if(await saveCfg())renderManage()};
     app().querySelectorAll("tr[data-id]").forEach(tr=>tr.querySelector(".psv").onclick=async()=>{const p=cfg.periods.find(x=>x.id===tr.dataset.id),s=tr.querySelector(".ps").value;
       const e=tr.querySelector(".pe").value;if(!e||pd(e)<pd(s))return toast("종료일을 시작일 이후로 입력해 주세요",true);
-      p.name=tr.querySelector(".pn").value.trim()||p.name;p.start_date=s;p.weeks=Math.max(1,Math.min(60,Math.ceil((pd(e)-pd(s))/864e5/7+1/7)));p.end_date=e;p.locked=tr.querySelector(".pl").checked;await saveCfg()});
+      p.name=tr.querySelector(".pn").value.trim()||p.name;delete p.from;p.start_date=s;p.end_date=e;normPeriods([p]);p.weeks=Math.min(60,p.weeks);p.locked=tr.querySelector(".pl").checked;await saveCfg()});
   }
   if(tab==="hol"){
     $("#hadd").onclick=async()=>{const d=g("hd"),n=g("hn").trim();if(!d||!n)return toast("날짜와 이름을 입력해 주세요",true);cfg.holidays=cfg.holidays.filter(h=>h.date!==d).concat({date:d,name:n});if(await saveCfg())renderManage()};
@@ -1546,7 +1557,7 @@ async function boot(){
   S.view=savedView||(isAdmin?"admin":"me");
   db.doc("config/main").onSnapshot(s=>{
     const __nd=s.exists&&Array.isArray(s.data().otDates)?s.data().otDates:[];const __pd=OT_DATES;OT_DATES=__nd;if(window.__otdInit&&!isAdmin){const __add=__nd.filter(x=>!__pd.includes(x));__add.forEach(d=>{const t=`${+d.slice(5,7)}/${+d.slice(8)} 시간외 신청이 마감됐어요`;histAdd_("ot",t);toast(t);popup_("달서아트센터 근무관리",t)});if(__add.length)beep_()}window.__otdInit=true;
-    if(s.exists){const d=structuredClone(s.data());cfg={settings:{...DEFAULT_CFG.settings,...(d.settings||{})},periods:d.periods||DEFAULT_CFG.periods,holidays:d.holidays||DEFAULT_CFG.holidays}}
+    if(s.exists){const d=structuredClone(s.data());cfg={settings:{...DEFAULT_CFG.settings,...(d.settings||{})},periods:normPeriods(d.periods||structuredClone(DEFAULT_CFG.periods)),holidays:d.holidays||DEFAULT_CFG.holidays}}
     if(!cfg.periods.find(p=>p.id===S.periodId))S.periodId=cfg.periods[cfg.periods.length-1].id;
     if(S.my!==undefined&&usable())render();
   },()=>{});
